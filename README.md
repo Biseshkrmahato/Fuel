@@ -194,21 +194,6 @@ The workflow has two parts:
 | 1 November | October |
 | 1 December | November |
 
-### GitHub Pages Deployment
-
-1. Push `index.html` to the repository.
-2. Go to **Settings → Pages**.
-3. Select the deployment branch and folder, then save.
-4. Open the generated Pages URL.
-
-To publish updates:
-
-```bash
-git add index.html
-git commit -m "Update FuelIQ dashboard"
-git push
-```
-
 ---
 
 ## Technology
