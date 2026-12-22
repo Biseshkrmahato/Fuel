@@ -900,18 +900,12 @@
 
         <div class="form-grid">
           <div class="form-group"><label>Date</label><input type="date" id="fDate"></div>
-          <div class="form-group"><label>Odometer (km)</label><input type="number" id="fOdo" step="1" min="0" placeholder="Current reading"></div>
+          <div class="form-group"><label>Odometer (km)</label><input type="number" id="fOdo" step="1" min="0" oninput="updateRunSplit()" placeholder="Current reading"></div>
           <div class="form-group"><label id="lblLitres">Litres Added (L)</label><input type="number" id="fLitres" step="0.01" min="0" oninput="autoCalc()" placeholder="Volume"></div>
           <div class="form-group"><label id="lblPpl">Price per Litre (₹)</label><input type="number" id="fPpl" step="0.01" min="0" oninput="autoCalc()" placeholder="Rate"></div>
           <div class="form-group"><label>Total Amount (₹)</label><input type="number" id="fAmt" step="0.01" min="0" oninput="autoCalc('amt')" placeholder="Paid"></div>
-          <div class="form-group">
-            <label>Usage (Since last log)</label>
-            <select id="fUsage">
-              <option value="Mixed">Mixed (City/Hwy)</option>
-              <option value="City">Mostly City</option>
-              <option value="Highway">Mostly Highway</option>
-            </select>
-          </div>
+          <div class="form-group"><label>Highway Run (km, approx.)</label><input type="number" id="fHwy" step="1" min="0" oninput="updateRunSplit()" placeholder="Since last fill"></div>
+          <div class="form-group"><label>City Run (km, auto)</label><input type="number" id="fCity" readonly tabindex="-1" placeholder="Total − highway" style="opacity:.7; cursor:default;"><span id="runHint" aria-live="polite" style="font-size:12px; color:var(--text3);"></span></div>
           <div class="form-group">
             <label id="lblStation">Station</label>
             <select id="fStation">
@@ -2483,6 +2477,7 @@ function computeNextFillEstimate(vehicle, avgKmpl) {
 }
 
 function refreshUI() {
+  updateRunSplit();
   const logs = getActiveLogs();
   // Compute KMPL across ALL raw data (unfiltered) so search doesn't break chain math
   const rawLogs = appData.logs.filter(l => l.vehicle === appData.settings.activeVehicle).sort((a,b) => new Date(a.date) - new Date(b.date));
@@ -2691,6 +2686,7 @@ function setupMainTabs() {
   const own = page('pageOwn', 'own', '<div class="ov-hero" id="ovwHero"></div><div class="ov-stats" id="ovwStats"></div><div hidden id="ovwChart"></div><span hidden id="ovwChartNote"></span>'); own.appendChild(grid(['spendChart', 'costTrendChart', 'cumSpendChart', 'expenseCatChart', 'yearlyTcoChart']));
   const stay = page('pageStay', 'stay', '<div class="ov-card"><p class="ov-lbl">NEEDS ATTENTION</p><div id="ovwAlerts"></div><div id="ovwLines" hidden></div><button class="hc-link" onclick="openReminderModal()">Manage reminders</button></div><div id="inStay"></div>');
   const mile = page('pageMileage', 'mileage', '<div id="gaugeSlot"></div><div id="inMile"></div>'); mile.appendChild(grid(['kmplChart', 'effPriceChart', 'fillIntervalChart', 'runChart', 'odoChart', 'calHeat'], ['kmplChart', 'calHeat']));
+  mile.insertAdjacentHTML('beforeend', '<div id="inSplit" style="margin-top:16px"></div>');
   if (gauge) mile.querySelector('#gaugeSlot').appendChild(gauge);
   const first = secs.find(x => x.dataset.tabPanel === 'log' || x.classList.contains('ovw-old')) || null;
   [home, save, own, stay, mile].forEach(pg => main.insertBefore(pg, first));
@@ -2716,7 +2712,53 @@ function renderInsight(logs, avgKmpl) {
 
 
 
+// CITY / HIGHWAY ANALYSIS (end of the Mileage tab)
+function renderSplitAnalysis(logs) {
+  const el = document.getElementById('inSplit'); if (!el) return;
+  const veh = appData.settings.activeVehicle, VU = vUnits(veh), shown = new Set(logs.map(l => l.id));
+  const fills = appData.logs.filter(l => l.vehicle === veh && l.type === 'fuel' && typeof l.odo === 'number').sort((a, b) => a.odo - b.odo);
+  const rows = [], tanks = []; let tank = null;
+  fills.forEach((l, i) => {
+    const km = i ? l.odo - fills[i - 1].odo : 0, known = typeof l.hwyKm === 'number' && km > 0 && !l.missedPrev;
+    const h = known ? Math.min(l.hwyKm, km) : 0;
+    if (known && shown.has(l.id)) rows.push({ date: l.date, city: km - h, hwy: h });
+    // Full-to-full windows: partial fills are added into the next full tank.
+    if (tank) {
+      tank.ok = tank.ok && known; tank.city += km - h; tank.hwy += h; tank.L += l.litres || 0;
+    }
+    if (l.fullTank) { if (tank && tank.ok && tank.L > 0 && shown.has(l.id)) tanks.push(tank); tank = { city: 0, hwy: 0, L: 0, ok: true }; }
+  });
+  const head = '<p class="in-h">City vs highway analysis</p>';
+  if (!rows.length) { el.innerHTML = `<div class="ov-card">${head}<p class="in-p">Enter highway run on a fill-up to see your split here. Enter 0 if it was all city.</p></div>`; return; }
+  const city = rows.reduce((t, r) => t + r.city, 0), hwy = rows.reduce((t, r) => t + r.hwy, 0), total = city + hwy;
+  const km = v => Math.round(v).toLocaleString('en-IN') + ' km', pc = v => Math.round(v * 100);
+  const bar = (c, h) => `<div style="display:flex; height:14px; border-radius:7px; overflow:hidden; background:var(--bg3);"><i style="width:${c / (c + h) * 100}%; background:${C.green}"></i><i style="width:${h / (c + h) * 100}%; background:${C.blue}"></i></div>`;
+  const months = {}; rows.forEach(r => { const m = months[r.date.slice(0, 7)] = months[r.date.slice(0, 7)] || { c: 0, h: 0 }; m.c += r.city; m.h += r.hwy; });
+  const trend = Object.keys(months).sort().slice(-6).map(k => { const m = months[k]; return `<div style="display:grid; grid-template-columns:64px 1fr 76px; gap:10px; align-items:center; margin-top:10px; font-size:12px;"><span>${new Date(k + '-01T00:00:00').toLocaleDateString('en-IN', { month: 'short', year: '2-digit' })}</span>${bar(m.c, m.h)}<span style="text-align:right">${pc(m.h / (m.c + m.h))}% hwy</span></div>`; }).join('');
+
+  // Separate efficiency: least-squares fit of litres = a × city km + b × highway km.
+  let cc = 0, hh = 0, ch = 0, cl = 0, hl = 0;
+  tanks.forEach(t => { cc += t.city * t.city; hh += t.hwy * t.hwy; ch += t.city * t.hwy; cl += t.city * t.L; hl += t.hwy * t.L; });
+  const shares = tanks.map(t => t.hwy / (t.city + t.hwy)), det = cc * hh - ch * ch;
+  const varied = tanks.length >= 5 && Math.max(...shares) - Math.min(...shares) >= 0.3 && det > 0;
+  const a = varied ? (cl * hh - hl * ch) / det : 0, b = varied ? (hl * cc - cl * ch) / det : 0;
+  let fit;
+  if (a > 0 && b > 0) {
+    const lit = tanks.reduce((t, x) => t + x.L, 0), priced = fills.filter(l => l.litres > 0 && l.amt > 0).slice(-5);
+    const price = priced.reduce((t, l) => t + l.amt, 0) / priced.reduce((t, l) => t + l.litres, 0);
+    const row = (n, col, lpk) => `<div class="in-row"><span style="color:${col}">● ${n}</span><span>${(1 / lpk).toFixed(1)} ${VU.eff}</span><b>₹${(lpk * price).toFixed(1)}/km</b></div>`;
+    const gap = (a / b - 1) * 100;
+    fit = row('City', C.green, a) + row('Highway', C.blue, b) + `<p class="in-p" style="margin-top:10px">${Math.abs(gap) < 3 ? 'City and highway use about the same energy per km.' : gap > 0 ? `City driving costs about ${Math.round(gap)}% more per km than highway.` : `Highway driving costs about ${Math.round(b / a * 100 - 100)}% more per km than city.`} Estimated from ${tanks.length} full-to-full tanks (${Math.round(lit)} ${VU.ev ? 'kWh' : 'L'}), at your recent average price.</p>`;
+  } else {
+    fit = `<p class="in-p">${tanks.length < 5 ? `Needs 5 full-to-full tanks with highway run filled in. You have ${tanks.length} in this period.` : 'Your tanks do not yet give a reliable separate figure. It needs a wider mix of mostly city and mostly highway tanks.'}</p>`;
+  }
+  el.innerHTML = `<div class="ov-card">${head}<p class="in-p">${km(total)} with a known split: <b style="color:${C.green}">${km(city)} city (${pc(city / total)}%)</b> and <b style="color:${C.blue}">${km(hwy)} highway (${100 - pc(city / total)}%)</b>.</p>${bar(city, hwy)}</div>
+    <div class="ov-card" style="margin-top:16px"><p class="in-h">Highway share by month</p><p class="in-p">By fill-up date, last 6 months with data.</p>${trend}</div>
+    <div class="ov-card" style="margin-top:16px"><p class="in-h">Estimated efficiency by road type</p>${fit}</div>`;
+}
+
 function renderInsights(logs, kmplData) {
+  renderSplitAnalysis(logs);
   const esc = x => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const inr = v => '₹' + Math.round(v).toLocaleString('en-IN');
   const put = (id, h) => { const e = document.getElementById(id); if (e) e.innerHTML = h; };
@@ -2741,9 +2783,9 @@ function renderInsights(logs, kmplData) {
   const stHtml = st.map(x => `<div class="in-row"><span>${esc(x.k)}</span><div class="ov-bar"><i style="width:${Math.max(4, Math.abs(x.prem) / maxP * 100)}%;background:${x.prem <= 0 ? C.green : C.red}"></i></div><b style="color:${x.prem <= 0 ? C.green : C.red}">${x.prem <= 0 ? '−' : '+'}₹${Math.abs(x.prem).toFixed(1)}/L</b></div><div class="ov-sub" style="margin:-4px 0 4px">${x.n} fills · average ₹${x.ppl.toFixed(1)}/L</div>`).join('') || '<p class="in-p">Needs 2+ fills at a station in months with 2+ fills.</p>';
   // Driving mode: distance between consecutive fills, grouped by the usage tag of the later fill
   const byOdo = fuel.filter(l => typeof l.odo === 'number').sort((a, b) => a.odo - b.odo), md = {};
-  for (let i = 1; i < byOdo.length; i++) { const c = byOdo[i], km = c.odo - byOdo[i - 1].odo; if (km <= 0 || c.missedPrev || !c.usage) continue; const o = md[c.usage] = md[c.usage] || { km: 0, L: 0, A: 0, n: 0 }; o.km += km; o.L += c.litres; o.A += c.amt; o.n++; }
+  for (let i = 1; i < byOdo.length; i++) { const c = byOdo[i], km = c.odo - byOdo[i - 1].odo; const u = typeof c.hwyKm === 'number' && km > 0 ? usageFromSplit(Math.min(c.hwyKm, km), km) : c.usage; if (km <= 0 || c.missedPrev || !u) continue; const o = md[u] = md[u] || { km: 0, L: 0, A: 0, n: 0 }; o.km += km; o.L += c.litres; o.A += c.amt; o.n++; }
   const modes = Object.entries(md).filter(([, o]) => o.n >= 2).map(([k, o]) => ({ k, n: o.n, kmpl: o.km / o.L, perKm: o.A / o.km })).sort((a, b) => a.kmpl - b.kmpl);
-  const uRows = modes.map(x => `<div class="in-row"><span>${esc(x.k)}</span><span class="in-p" style="margin:0">${x.kmpl.toFixed(1)} ${VU.eff} · ${x.n} fills</span><b>₹${x.perKm.toFixed(1)}/km</b></div>`).join('') || '<p class="in-p">Tag fills as City, Highway or Mixed (2+ each) to compare.</p>';
+  const uRows = modes.map(x => `<div class="in-row"><span>${esc(x.k === 'Mixed' ? 'Mixed' : 'Mostly ' + x.k.toLowerCase())}</span><span class="in-p" style="margin:0">${x.kmpl.toFixed(1)} ${VU.eff} · ${x.n} fills</span><b>₹${x.perKm.toFixed(1)}/km</b></div>`).join('') || '<p class="in-p">Enter highway run when you log. A group appears after 2 fills.</p>';
   // Forecast: always from the vehicle's full history, not the on-screen time filter
   const allV = appData.logs.filter(l => l.vehicle === veh).sort(byDate), fAll = allV.filter(l => l.type === 'fuel' && l.litres > 0).sort(byDate);
   const now = new Date(), todayS = now.toLocaleDateString('en-CA'), cm = todayS.slice(0, 7), dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
@@ -2771,7 +2813,7 @@ function renderInsights(logs, kmplData) {
     const bst = effs.reduce((a, b) => b.v > a.v ? b : a), wst = effs.reduce((a, b) => b.v < a.v ? b : a), hit = tgt ? effs.filter(x => x.v >= tgt).length : 0;
     snap = `<div class="ov-card"><p class="in-h">Efficiency snapshot</p><p class="in-p">From your logged ${VU.fills}, in ${VU.eff}.</p>` + mrow('Latest', fd(effs[effs.length - 1].d), effs[effs.length - 1].v.toFixed(1)) + mrow('Last ' + r5.length + ' average', dd == null ? 'not enough history' : `<span style="color:${dd >= 0 ? C.green : C.red}">${dd >= 0 ? '▲' : '▼'} ${Math.abs(dd).toFixed(1)}% vs the ${p5.length} before</span>`, a5.toFixed(1)) + mrow('Best', fd(bst.d), `<span style="color:${C.green}">${bst.v.toFixed(1)}</span>`) + mrow('Worst', fd(wst.d), `<span style="color:${C.red}">${wst.v.toFixed(1)}</span>`) + (tgt ? mrow('At or above target', `${tgt} ${VU.eff}`, `${hit} of ${effs.length}`) : '') + '</div>';
   }
-  let mileHtml = snap + `<div class="ov-card"><p class="in-h">City vs highway</p><p class="in-p">Real efficiency and fuel cost per km for each driving mode (distance between fills).</p>${uRows}</div>`;
+  let mileHtml = snap + `<div class="ov-card"><p class="in-h">City vs highway</p><p class="in-p">Efficiency and fuel cost per km, with fills grouped by highway share: 70% or more is mostly highway, 30% or less is mostly city.</p>${uRows}</div>`;
   const sb = stayBase(), dLeft = dim - now.getDate(), dayExp = dLeft ? Math.max(0, mEnd - mSpend) / dLeft : 0, over = bud && mEnd > bud;
   const nDays = nextD ? Math.round((nextD - new Date(todayS + 'T00:00:00')) / 864e5) : null;
   const tNext = stTile('📅', 'Next ' + VU.fill, nextTxt, nextD ? (overdue ? 'Overdue, usually every ~' + Math.round(gap) + ' days' : 'In ' + nDays + (nDays === 1 ? ' day' : ' days') + ' · every ~' + Math.round(gap) + ' days') : 'Needs a few more fills', overdue ? 'bad' : '');
@@ -2992,15 +3034,14 @@ function renderCharts(logs, kmplData, outliers) {
     let days = Math.round((currDate - prevDate) / 86400000);
     if(days < 1) days = 1; // guard against same-day/back-dated entries
 
-    const dailyAvg = dist / days; // avg run/day between this pair of fills
-    const u = curr.usage || 'Mixed';
+    const split = splitRun(curr, dist);
 
     const cursorDate = new Date(prevDate);
     for(let d = 0; d < days; d++){
       cursorDate.setDate(cursorDate.getDate() + 1);
       const m = cursorDate.toISOString().slice(0,7);
       if(!monthRun[m]) monthRun[m] = { City:0, Highway:0, Mixed:0 };
-      monthRun[m][u] += dailyAvg;
+      for (const k in split) monthRun[m][k] += split[k] / days;
     }
   }
   const mrKeys = Object.keys(monthRun).sort();
@@ -3012,7 +3053,7 @@ function renderCharts(logs, kmplData, outliers) {
       datasets: [
         { label: 'City', data: mrKeys.map(k=>monthRun[k].City), backgroundColor: C.green, borderRadius: 4 },
         { label: 'Highway', data: mrKeys.map(k=>monthRun[k].Highway), backgroundColor: C.blue, borderRadius: 4 },
-        { label: 'Mixed', data: mrKeys.map(k=>monthRun[k].Mixed), backgroundColor: C.purple, borderRadius: 4 }
+        ...(mrKeys.some(k=>monthRun[k].Mixed > 0) ? [{ label: 'Not split', data: mrKeys.map(k=>monthRun[k].Mixed), backgroundColor: C.purple, borderRadius: 4 }] : [])
       ]
     },
     options: { responsive: true, maintainAspectRatio: false, scales: { x: { stacked: true, ...axOpts }, y: { stacked: true, ...axOpts, ...yT('km per month'), ticks: { callback: kmF } } }, plugins: { legend: { position: 'top'}, tooltip: tooltipOpts } }
@@ -3027,7 +3068,7 @@ function renderCharts(logs, kmplData, outliers) {
     return `${label} (${percent}%)`;
   });
 
-  hBar('usage', 'usageChart', { City: uData[0], Highway: uData[1], Mixed: uData[2] }, k => ({ City: C.green, Highway: C.blue, Mixed: C.purple })[k], kmF);
+  hBar('usage', 'usageChart', { City: uData[0], Highway: uData[1], ...(uData[2] > 0 ? { 'Not split': uData[2] } : {}) }, k => ({ City: C.green, Highway: C.blue, 'Not split': C.purple })[k], kmF);
   hBar('station', 'stationChart', stationMap, k => C.st[k] || C.st['Other'], inr);
 
   const kLabels = [], kData = [], kIds = [];
@@ -3344,7 +3385,7 @@ function renderTable(logs, kmplData, isStrict, outliers) {
       
       details = `<span class="badge" style="background:${C.st[l.station]||C.st['Other']}33; color:${C.st[l.station]||C.st['Other']}; margin-right:8px;">${l.station}</span>
                  <span style="font-size:13px; font-weight:500;">${l.litres}${VU.ev ? ' kWh' : 'L'} @ ₹${l.ppl}</span>
-                 ${(typeof l.rangeLeft === 'number' && !isNaN(l.rangeLeft)) ? `<span title="Range left on the dash before this ${VU.ev ? 'charge — used to calibrate the battery estimate' : 'refill — used to calibrate the fuel-in-tank estimate'}" style="cursor:help; font-size:11px; color:var(--text3); display:block; margin-top:4px;">⛽ ${l.rangeLeft}km left before fill</span>` : ''}`;
+                 ${(typeof l.rangeLeft === 'number' && !isNaN(l.rangeLeft)) ? `<span title="Range left on the dash before this ${VU.ev ? 'charge — used to calibrate the battery estimate' : 'refill — used to calibrate the fuel-in-tank estimate'}" style="cursor:help; font-size:11px; color:var(--text3); display:block; margin-top:4px;">⛽ ${l.rangeLeft}km left before fill</span>` : ''}${typeof l.hwyKm === 'number' ? (() => { const t = runSinceLastFill(l.vehicle, l.odo, l.id); return `<span style="font-size:11px; color:var(--text3); display:block; margin-top:4px;">🛣️ Highway ${l.hwyKm} km${t === null ? '' : ` · City ${Math.round(Math.max(0, t - l.hwyKm))} km`}</span>`; })() : ''}`;
       
       tr.innerHTML = `
         <td style="font-weight:500;">${dStr}</td>
@@ -3408,6 +3449,37 @@ function autoCalc(source) {
   else if (source === 'amt' && a > 0 && p > 0) document.getElementById('fLitres').value = (a / p).toFixed(2);
 }
 
+// CITY / HIGHWAY SPLIT: total run = this odometer minus the previous fill's; city = total - highway.
+function runSinceLastFill(vehicle, odo, excludeId) {
+  const prev = appData.logs.filter(l => l.vehicle === vehicle && l.type === 'fuel' && l.id !== excludeId && l.odo < odo).map(l => l.odo);
+  return prev.length ? odo - Math.max(...prev) : null;
+}
+
+function splitRun(l, km) {
+  const out = { City: 0, Highway: 0, Mixed: 0 };
+  if (typeof l.hwyKm === 'number') { out.Highway = Math.min(l.hwyKm, km); out.City = km - out.Highway; }
+  else out[l.usage || 'Mixed'] = km;
+  return out;
+}
+
+function usageFromSplit(hwy, total) {
+  const share = hwy / total;
+  return share >= 0.7 ? 'Highway' : share <= 0.3 ? 'City' : 'Mixed';
+}
+
+function updateRunSplit() {
+  const odo = parseFloat(document.getElementById('fOdo').value);
+  const hwy = parseFloat(document.getElementById('fHwy').value);
+  const total = isNaN(odo) ? null : runSinceLastFill(appData.settings.activeVehicle, odo, editingId);
+  const ok = total !== null && hwy >= 0 && hwy <= total;
+  document.getElementById('fCity').value = ok ? Math.round((total - hwy) * 10) / 10 : '';
+  document.getElementById('runHint').textContent =
+    isNaN(odo) ? '' :
+    total === null ? 'No earlier fill, so total run is unknown.' :
+    hwy > total ? `Highway run is more than the total run of ${Math.round(total)} km.` :
+    `Total run: ${Math.round(total)} km`;
+}
+
 function saveEntry() {
   const type = currentFormType; // 'fuel' | 'expense' | 'trip'
   const dateFieldId = type === 'fuel' ? 'fDate' : type === 'trip' ? 'tDate' : 'eDate';
@@ -3426,13 +3498,24 @@ function saveEntry() {
     entry.amt = parseFloat(document.getElementById('fAmt').value);
     entry.station = document.getElementById('fStation').value;
     entry.fuel = document.getElementById('fFuelType').value;
-    entry.usage = document.getElementById('fUsage').value;
     entry.fullTank = document.getElementById('fFullTank').checked;
     entry.missedPrev = document.getElementById('fMissed').checked;
     const rangeLeftVal = parseFloat(document.getElementById('fRangeLeft').value);
     entry.rangeLeft = isNaN(rangeLeftVal) ? null : rangeLeftVal;
     
     if(!entry.date || isNaN(entry.odo) || isNaN(entry.amt)) { showToast("Fill required fuel fields!", "error"); return; }
+
+    const hwyVal = parseFloat(document.getElementById('fHwy').value);
+    entry.hwyKm = isNaN(hwyVal) ? null : hwyVal;
+    if (entry.hwyKm !== null) {
+      const total = runSinceLastFill(entry.vehicle, entry.odo, editingId);
+      if (entry.hwyKm < 0 || (total !== null && entry.hwyKm > total)) { showToast("Highway run must be between 0 and the total run.", "error"); return; }
+      if (total !== null) entry.usage = usageFromSplit(entry.hwyKm, total);
+    } else {
+      // Keep the label on older entries that were logged before the km split existed.
+      const old = appData.logs.find(x => x.id === editingId);
+      if (old && typeof old.hwyKm !== 'number' && old.usage) entry.usage = old.usage;
+    }
   } else if (type === 'trip') {
     entry.startOdo = parseFloat(document.getElementById('tStartOdo').value);
     entry.endOdo = parseFloat(document.getElementById('tEndOdo').value);
@@ -3471,7 +3554,7 @@ function saveEntry() {
     showToast("Entry Logged!");
   }
   
-  ['fOdo','fLitres','fPpl','fAmt','fRangeLeft','eOdo','eAmt','eNote','tStartOdo','tEndOdo','tCost','tPurpose'].forEach(id => document.getElementById(id).value = '');
+  ['fOdo','fLitres','fPpl','fAmt','fRangeLeft','fHwy','eOdo','eAmt','eNote','tStartOdo','tEndOdo','tCost','tPurpose'].forEach(id => document.getElementById(id).value = '');
   document.getElementById('fFullTank').checked = true;
   document.getElementById('fMissed').checked = false;
   
@@ -3492,10 +3575,11 @@ function editEntry(id) {
     document.getElementById('fAmt').value = e.amt;
     setSelectValue('fStation', e.station);
     setSelectValue('fFuelType', e.fuel);
-    document.getElementById('fUsage').value = e.usage;
     document.getElementById('fFullTank').checked = !!e.fullTank;
     document.getElementById('fMissed').checked = !!e.missedPrev;
     document.getElementById('fRangeLeft').value = (e.rangeLeft || e.rangeLeft === 0) ? e.rangeLeft : '';
+    document.getElementById('fHwy').value = typeof e.hwyKm === 'number' ? e.hwyKm : '';
+    updateRunSplit();
   } else if (e.type === 'trip') {
     document.getElementById('tDate').value = e.date;
     document.getElementById('tStartOdo').value = e.startOdo;
@@ -3519,7 +3603,8 @@ function cancelEdit() {
   editingId = null;
   document.getElementById('submitBtn').textContent = "Save Entry";
   document.getElementById('cancelEditBtn').classList.add('hidden');
-  ['fOdo','fLitres','fPpl','fAmt','fRangeLeft','eOdo','eAmt','eNote','tStartOdo','tEndOdo','tCost','tPurpose'].forEach(id => document.getElementById(id).value = '');
+  ['fOdo','fLitres','fPpl','fAmt','fRangeLeft','fHwy','eOdo','eAmt','eNote','tStartOdo','tEndOdo','tCost','tPurpose'].forEach(id => document.getElementById(id).value = '');
+  updateRunSplit();
 }
 
 function deleteEntry(id) {
@@ -3545,11 +3630,12 @@ function exportCSV() {
   if(!logs.length) { showToast("No data to export", "error"); return; }
   
   const evx = isEV();
-  let csv = `Date,Type,Odometer,Category/${evx ? 'Charging Type' : 'Fuel'},${evx ? 'Network' : 'Station'},${evx ? 'kWh' : 'Litres'},${evx ? 'Price/kWh' : 'Price/L'},Total Amt,Usage,Full ${evx ? 'Charge' : 'Tank'},Missed Prev,Notes\n`;
+  let csv = `Date,Type,Odometer,Category/${evx ? 'Charging Type' : 'Fuel'},${evx ? 'Network' : 'Station'},${evx ? 'kWh' : 'Litres'},${evx ? 'Price/kWh' : 'Price/L'},Total Amt,Usage,Full ${evx ? 'Charge' : 'Tank'},Missed Prev,Notes,Highway Km,City Km\n`;
   logs.forEach(l => {
     let row = [
       l.date, l.type, l.odo||'', l.type==='fuel'?l.fuel:l.category, l.station||'', 
-      l.litres||'', l.ppl||'', l.amt, l.usage||'', l.fullTank?'Yes':'', l.missedPrev?'Yes':'', `"${l.note||''}"`
+      l.litres||'', l.ppl||'', l.amt, l.usage||'', l.fullTank?'Yes':'', l.missedPrev?'Yes':'', `"${l.note||''}"`,
+      l.hwyKm ?? '', typeof l.hwyKm === 'number' ? (t => t === null ? '' : Math.max(0, t - l.hwyKm))(runSinceLastFill(l.vehicle, l.odo, l.id)) : ''
     ];
     csv += row.join(',') + "\n";
   });
@@ -3642,7 +3728,7 @@ function importBulkCSV(event) {
         if (seen.has(key)) { dup.push(row); continue; }
         seen.add(key);
         const id = `csv_${Date.now()}_${i}`;
-        if (typeRaw === 'fuel') good.push({ id, vehicle: veh, type: 'fuel', date, odo: isNaN(odo) ? undefined : odo, fuel: (cols[3]||(ev ? 'Home AC' : 'Petrol')).trim(), station: (cols[4]||'Other').trim(), litres, ppl, amt, usage: (cols[8]||'Mixed').trim(), fullTank: (cols[9]||'').trim().toLowerCase() === 'yes', missedPrev: (cols[10]||'').trim().toLowerCase() === 'yes' });
+        if (typeRaw === 'fuel') good.push({ id, vehicle: veh, type: 'fuel', date, odo: isNaN(odo) ? undefined : odo, fuel: (cols[3]||(ev ? 'Home AC' : 'Petrol')).trim(), station: (cols[4]||'Other').trim(), litres, ppl, amt, usage: (cols[8]||'Mixed').trim(), fullTank: (cols[9]||'').trim().toLowerCase() === 'yes', missedPrev: (cols[10]||'').trim().toLowerCase() === 'yes', hwyKm: parseFloat(cols[12]) >= 0 ? parseFloat(cols[12]) : null });
         else good.push({ id, vehicle: veh, type: 'expense', date, odo: isNaN(odo) ? undefined : odo, category: (cols[3]||'Other').trim(), amt, note: (cols[11]||'').replace(/^"|"$/g,'') });
       }
       if (!good.length) { showToast(bad.length ? bad[0] : 'Nothing new to import', 'error'); event.target.value = ''; return; }
@@ -4284,7 +4370,7 @@ async function processReceipt(event) {
 
     const found = [];
     if (best.date)    { document.getElementById('fDate').value = best.date; found.push('date'); }
-    if (best.odo)     { document.getElementById('fOdo').value = best.odo; found.push('odometer'); }
+    if (best.odo)     { document.getElementById('fOdo').value = best.odo; updateRunSplit(); found.push('odometer'); }
     if (best.litres != null) { document.getElementById('fLitres').value = best.litres.toFixed(2); found.push('litres'); }
     if (best.rate != null)   { document.getElementById('fPpl').value = best.rate.toFixed(2); found.push('rate'); }
     if (best.amount != null) { document.getElementById('fAmt').value = best.amount.toFixed(2); found.push('amount'); }
